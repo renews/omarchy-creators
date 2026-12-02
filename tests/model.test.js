@@ -10,7 +10,7 @@ const Model = new Function(
     " channelKey, filterChannels, sortForPicker, clampInterval, normalizeChimeVolume, normalizePosition," +
     " normalizeSize, isPip, relativeTime, liveFor, compactCount, soundsForBatch," +
     " TWITCH_CLIENT_ID, twitchClientId," +
-    " notificationTitle, notificationBody, notifyCommand, mergeFeed }",
+    " notificationTitle, notificationBody, notifyCommand, mergeFeed, catalogResult }",
 )();
 
 let failures = 0;
@@ -289,6 +289,21 @@ check(
   2,
 );
 check("the feed is capped", Model.mergeFeed([], incoming, 1).length, 1);
+
+const catalog = (output, code = 0, status = 0) =>
+  Model.catalogResult(output, code, status, "Read failed");
+const readyCatalog = '{"state":"ready","channels":[{"id":"channel"}]}';
+check("catalog reads successful output", catalog(readyCatalog), {
+  state: "ready", message: "", channels: [{ id: "channel" }],
+});
+check("catalog timeout beats partial or stale stdout", catalog(readyCatalog, 124).message,
+  "Loading channels timed out. Try again.");
+check("missing helper is reported", catalog("", 127).message, "Could not start the channel helper.");
+check("killed helper does not apply stdout", catalog(readyCatalog, 9, 1).state, "error");
+check("malformed catalog does not clear existing channels", catalog("{").channels, undefined);
+check("incomplete catalog is a failure", catalog('{"state":"ready"}').state, "error");
+check("unexpected pending result cannot leave catalog loading", catalog('{"state":"loading"}').state, "error");
+check("signed-out catalog stays distinct", catalog('{"state":"signed-out"}').state, "signed-out");
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);

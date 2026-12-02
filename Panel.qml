@@ -471,9 +471,7 @@ Panel {
             }
 
             Text {
-              visible: root.monitor && (root.monitor.youtubeCatalogState === "error"
-                || root.monitor.youtubeCatalogState === "signed-out"
-                || root.monitor.youtubeCatalogState === "missing-tool")
+              visible: text !== ""
               width: parent.width
               text: root.monitor ? root.monitor.youtubeCatalogMessage : ""
               color: root.urgent
@@ -529,6 +527,32 @@ Panel {
             }
 
             PanelSeparator { foreground: root.foreground }
+
+            Text {
+              visible: text !== ""
+              width: parent.width
+              text: {
+                if (!root.monitor) return ""
+                if (root.monitor.twitchCatalogState === "loading") return "Reading your Twitch follows…"
+                if (root.monitor.twitchCatalogState === "error" || root.monitor.twitchCatalogState === "offline")
+                  return root.monitor.twitchCatalogMessage
+                return ""
+              }
+              color: root.monitor && root.monitor.twitchCatalogState === "loading" ? root.dim : root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Button {
+              visible: !!root.monitor && root.monitor.twitchAuthState !== "connected"
+                && (root.monitor.twitchCatalogState === "error" || root.monitor.twitchCatalogState === "offline")
+              text: "Retry follows"
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.monitor.refreshTwitchCatalog()
+            }
 
             // Sign-in card, shown until Twitch has actually answered with follows.
             Column {

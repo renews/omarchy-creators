@@ -290,11 +290,13 @@ Item {
   // catalogs and Twitch sign-in
   // -------------------------------------------------------------------------
 
+  readonly property var catalogDeadline: ["timeout", "--kill-after=2s", "120s"]
+
   function refreshYoutubeCatalog(force) {
     if (youtubeCatalogProcess.running) return
     youtubeCatalogState = "loading"
     youtubeCatalogMessage = ""
-    const command = [helperPath, "youtube", "catalog", "--browser", cookieBrowser]
+    const command = catalogDeadline.concat([helperPath, "youtube", "catalog", "--browser", cookieBrowser])
     if (force) command.push("--refresh")
     youtubeCatalogProcess.command = command
     youtubeCatalogProcess.running = true
@@ -309,7 +311,7 @@ Item {
     }
     twitchCatalogState = "loading"
     twitchCatalogMessage = ""
-    twitchCatalogProcess.command = [helperPath, "--client-id", twitchClientId, "twitch", "catalog"]
+    twitchCatalogProcess.command = catalogDeadline.concat([helperPath, "--client-id", twitchClientId, "twitch", "catalog"])
     twitchCatalogProcess.running = true
   }
 
@@ -394,15 +396,18 @@ Item {
   Process {
     id: youtubeCatalogProcess
     stdout: StdioCollector { id: youtubeCatalogOut; waitForEnd: true }
-    onExited: {
-      try {
-        const data = JSON.parse(String(youtubeCatalogOut.text || ""))
-        root.youtubeCatalogState = String(data.state || "error")
-        root.youtubeCatalogMessage = String(data.message || "")
-        root.youtubeCatalog = Array.isArray(data.channels) ? data.channels : []
-      } catch (error) {
+    onExited: function (exitCode, exitStatus) {
+      const data = Model.catalogResult(youtubeCatalogOut.text, exitCode, exitStatus, "Could not read your subscriptions.")
+      root.youtubeCatalogState = data.state
+      root.youtubeCatalogMessage = data.message
+      if (data.state === "ready" || (root.youtubeCatalog.length === 0 && data.channels))
+        root.youtubeCatalog = data.channels
+    }
+    // Quickshell emits runningChanged without exited when the process cannot start.
+    onRunningChanged: {
+      if (!running && root.youtubeCatalogState === "loading") {
         root.youtubeCatalogState = "error"
-        root.youtubeCatalogMessage = "Could not read your subscriptions."
+        root.youtubeCatalogMessage = "Could not start reading your subscriptions."
       }
     }
   }
@@ -410,17 +415,22 @@ Item {
   Process {
     id: twitchCatalogProcess
     stdout: StdioCollector { id: twitchCatalogOut; waitForEnd: true }
-    onExited: {
-      try {
-        const data = JSON.parse(String(twitchCatalogOut.text || ""))
-        root.twitchCatalogState = String(data.state || "error")
-        root.twitchCatalogMessage = String(data.message || "")
-        root.twitchCatalog = Array.isArray(data.channels) ? data.channels : []
-        if (root.twitchCatalogState === "ready") root.twitchAuthState = "connected"
-        else if (root.twitchCatalogState === "signed-out") root.twitchAuthState = "signed-out"
-      } catch (error) {
+    onExited: function (exitCode, exitStatus) {
+      const data = Model.catalogResult(twitchCatalogOut.text, exitCode, exitStatus, "Could not read your Twitch follows.")
+      root.twitchCatalogState = data.state
+      root.twitchCatalogMessage = data.message
+      if (data.state === "ready") {
+        root.twitchCatalog = data.channels
+        root.twitchAuthState = "connected"
+      } else if (data.state === "signed-out") {
+        root.twitchCatalog = []
+        root.twitchAuthState = "signed-out"
+      }
+    }
+    onRunningChanged: {
+      if (!running && root.twitchCatalogState === "loading") {
         root.twitchCatalogState = "error"
-        root.twitchCatalogMessage = "Could not read your Twitch follows."
+        root.twitchCatalogMessage = "Could not start reading your Twitch follows."
       }
     }
   }

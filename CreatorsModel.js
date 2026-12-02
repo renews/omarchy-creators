@@ -71,6 +71,27 @@ function matchesQuery(channel, query) {
   return true
 }
 
+// biome-ignore lint/correctness/noUnusedVariables: Service.qml calls this library export.
+function catalogResult(output, exitCode, exitStatus, fallback) {
+  const error = { state: "error", message: fallback }
+  if (exitStatus !== 0) return error
+  if (exitCode === 124) return { state: "error", message: "Loading channels timed out. Try again." }
+  if (exitCode === 126 || exitCode === 127)
+    return { state: "error", message: "Could not start the channel helper." }
+  if (exitCode !== 0) return error
+  try {
+    const data = JSON.parse(output)
+    if (data.state === "ready")
+      return Array.isArray(data.channels) ? { state: "ready", message: "", channels: data.channels } : error
+    if (["error", "offline", "signed-out", "missing-tool", "no-client-id"].includes(data.state))
+      return { state: data.state, message: String(data.message || fallback),
+               channels: Array.isArray(data.channels) ? data.channels : null }
+  } catch (_) {
+    return error
+  }
+  return error
+}
+
 function channelKey(channel) {
   return String((channel || {}).login || (channel || {}).id || "")
 }
