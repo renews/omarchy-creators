@@ -290,6 +290,7 @@ Item {
   // catalogs and Twitch sign-in
   // -------------------------------------------------------------------------
 
+  // Backstop only: the helper expires even if Quickshell kills this wrapper.
   readonly property var catalogDeadline: ["timeout", "--kill-after=2s", "120s"]
 
   function refreshYoutubeCatalog(force) {

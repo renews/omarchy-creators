@@ -29,6 +29,7 @@ import random
 import re
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -64,6 +65,7 @@ CACHE_DIR = os.path.join(XDG_CACHE, "omarchy", "creators")
 AVATAR_DIR = os.path.join(CACHE_DIR, "avatars")
 TOKEN_PATH = os.path.join(STATE_DIR, "twitch-token.json")
 CATALOG_TTL = 6 * 3600
+CATALOG_DEADLINE_SECONDS = 118
 
 # Nothing on the other side of a socket, a pipe or a file is trusted to stop on
 # its own. Every remote body, helper stream and on-disk record is read through a
@@ -369,24 +371,26 @@ def run_capped(command, timeout, stdout_limit, stderr_limit=MAX_HELPER_STDERR_BY
     its kernel buffer is the classic way to deadlock a helper that talks on
     both. Raises subprocess.TimeoutExpired so callers keep their existing
     timeout branch. Returns (stdout, stderr, truncated) as text."""
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
     pool = futures.ThreadPoolExecutor(max_workers=2)
     try:
         out_job = pool.submit(drain_capped, process.stdout, stdout_limit)
         error_job = pool.submit(drain_capped, process.stderr, stderr_limit)
-        timed_out = False
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            process.kill()
-            process.wait()
-        out, out_over = out_job.result()
-        errors, errors_over = error_job.result()
+        process.wait(timeout=max(0, deadline - time.monotonic()))
+        out, out_over = out_job.result(timeout=max(0, deadline - time.monotonic()))
+        errors, errors_over = error_job.result(timeout=max(0, deadline - time.monotonic()))
+    except futures.TimeoutError:
+        raise subprocess.TimeoutExpired(command, timeout) from None
     finally:
+        # Descendants can keep the pipes open after yt-dlp exits.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
         pool.shutdown(wait=True)
-    if timed_out:
-        raise subprocess.TimeoutExpired(command, timeout)
     return (out.decode("utf-8", "replace"), errors.decode("utf-8", "replace"),
             out_over or errors_over)
 
@@ -902,10 +906,24 @@ def build_parser():
     return parser
 
 
+class CatalogDeadline(BaseException):
+    # Slow request handlers catch Exception; a catalog-wide deadline must unwind them.
+    pass
+
+
+def expire_catalog(_signum, _frame):
+    raise CatalogDeadline
+
+
 def main():
     args = build_parser().parse_args()
+    if args.run in (youtube_catalog, twitch_catalog):
+        signal.signal(signal.SIGALRM, expire_catalog)
+        signal.setitimer(signal.ITIMER_REAL, CATALOG_DEADLINE_SECONDS)
     try:
         args.run(args)
+    except CatalogDeadline:
+        emit("error", "Loading channels timed out. Try again.", channels=[])
     except SystemExit:
         raise
     except Exception as error:  # never let a traceback reach the panel

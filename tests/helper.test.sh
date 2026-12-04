@@ -30,6 +30,8 @@ python3 "$ROOT/tests/notify.test.py" || fail "notification click checks failed"
 /usr/bin/env python3 "$ROOT/tests/state-io.test.py" ||
   fail "creators state I/O safety checks failed"
 
+python3 "$ROOT/tests/catalog-deadline.test.py" || fail "catalog teardown checks failed"
+
 # --- creators ---------------------------------------------------------
 
 out=$("$HELPER" browsers)
