@@ -77,6 +77,8 @@ Item {
 
   function configure(next) {
     const youtubeWasEnabled = youtubeEnabled
+    const browser = String(next.cookieBrowser || "auto")
+    const browserChanged = cookieBrowser !== browser
     const twitchWasEnabled = twitchEnabled
     const changedSelection =
       !Model.sameArray(youtubeChannels, next.youtubeChannels) ||
@@ -89,7 +91,7 @@ Item {
     youtubeEnabled = next.youtubeEnabled !== false
     twitchEnabled = next.twitchEnabled !== false
     refreshIntervalSec = Model.clampInterval(next.refreshIntervalSec)
-    cookieBrowser = String(next.cookieBrowser || "auto")
+    cookieBrowser = browser
     twitchClientId = String(next.twitchClientId || "").trim()
     soundEnabled = next.soundEnabled !== false
     setSoundVolume(next.soundVolume)
@@ -104,11 +106,18 @@ Item {
     const first = !configured
     configured = true
     // The panel loads private catalogs on demand, not while startup settings hydrate.
-    if (!youtubeEnabled) {
+    if (!youtubeEnabled || browserChanged) {
+      const reload = youtubeEnabled && (youtubeCatalogState !== "idle" || !youtubeWasEnabled)
+      youtubeCatalog = []
       youtubeCatalogState = "idle"
-      youtubeCatalogProcess.running = false
-      youtubeProcess.running = false
-    } else if (!youtubeWasEnabled) refreshYoutubeCatalog(false)
+      youtubeCatalogMessage = ""
+      if (!youtubeEnabled) {
+        youtubeCatalogProcess.running = false
+        youtubeProcess.running = false
+      }
+      // A running catalog request is discarded before reading the new profile.
+      if (reload) refreshYoutubeCatalog()
+    } else if (!youtubeWasEnabled) refreshYoutubeCatalog()
     if (!twitchEnabled) {
       twitchCatalogState = "idle"
       twitchUserCode = ""
@@ -309,12 +318,12 @@ Item {
   // Backstop only: the helper expires even if Quickshell kills this wrapper.
   readonly property var catalogDeadline: ["timeout", "--kill-after=2s", "120s"]
 
-  function refreshYoutubeCatalog(force) {
+  function refreshYoutubeCatalog() {
     if (!configured || !youtubeEnabled || youtubeCatalogProcess.running) return
+    youtubeCatalog = []
     youtubeCatalogState = "loading"
     youtubeCatalogMessage = ""
     const command = catalogDeadline.concat([helperPath, "youtube", "catalog", "--browser", cookieBrowser])
-    if (force) command.push("--refresh")
     youtubeCatalogProcess.command = command
     youtubeCatalogProcess.running = true
   }
@@ -435,20 +444,18 @@ Item {
     id: youtubeCatalogProcess
     stdout: StdioCollector { id: youtubeCatalogOut; waitForEnd: true }
     onExited: function (exitCode, exitStatus) {
-      if (!root.youtubeEnabled) return
-      if (root.youtubeCatalogState === "idle") {
-        root.refreshYoutubeCatalog(false)
-        return
-      }
+      if (!root.youtubeEnabled || root.youtubeCatalogState === "idle") return
       const data = Model.catalogResult(youtubeCatalogOut.text, exitCode, exitStatus, "Could not read your subscriptions.")
       root.youtubeCatalogState = data.state
       root.youtubeCatalogMessage = data.message
-      if (data.state === "ready" || (root.youtubeCatalog.length === 0 && data.channels))
-        root.youtubeCatalog = data.channels
+      root.youtubeCatalog = data.state === "ready" ? data.channels : []
     }
     // Quickshell emits runningChanged without exited when the process cannot start.
     onRunningChanged: {
-      if (!running && root.youtubeCatalogState === "loading") {
+      if (!root.youtubeEnabled || running) return
+      if (root.youtubeCatalogState === "idle") {
+        root.refreshYoutubeCatalog()
+      } else if (root.youtubeCatalogState === "loading") {
         root.youtubeCatalogState = "error"
         root.youtubeCatalogMessage = "Could not start reading your subscriptions."
       }

@@ -182,7 +182,8 @@ Feed tab's right click is the always-available way to take the other route.
 
 State lives in `~/.local/state/omarchy/creators/` (what has been seen, the
 Twitch token, the player's last placement); caches in
-`~/.cache/omarchy/creators/` (the channel catalogues and avatars).
+`~/.cache/omarchy/creators/` (public avatars). YouTube subscriptions are read from the selected
+browser profile when the panel opens or subscriptions are reloaded; the list is not cached on disk.
 
 ## Tests
 

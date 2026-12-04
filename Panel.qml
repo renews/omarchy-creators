@@ -194,7 +194,7 @@ Panel {
     configureService()
     if (monitor) {
       monitor.clearUnseen()
-      if (monitor.youtubeEnabled && monitor.youtubeCatalogState === "idle") monitor.refreshYoutubeCatalog(false)
+      if (monitor.youtubeEnabled) monitor.refreshYoutubeCatalog()
       if (monitor.twitchEnabled && monitor.twitchCatalogState === "idle") monitor.refreshTwitchCatalog()
     }
     Qt.callLater(function () { keyCatcher.forceActiveFocus() })
@@ -456,7 +456,7 @@ Panel {
                 fontFamily: root.fontFamily
                 tooltipText: "Re-read subscriptions from your browser"
                 enabled: !!root.monitor && root.monitor.youtubeEnabled
-                onClicked: if (root.monitor) root.monitor.refreshYoutubeCatalog(true)
+                onClicked: if (root.monitor) root.monitor.refreshYoutubeCatalog()
               }
             }
 

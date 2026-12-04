@@ -32,6 +32,8 @@ python3 "$ROOT/tests/notify.test.py" || fail "notification click checks failed"
 
 python3 "$ROOT/tests/catalog-deadline.test.py" || fail "catalog teardown checks failed"
 python3 "$ROOT/tests/twitch-disconnect.test.py" || fail "Twitch disconnect checks failed"
+python3 "$ROOT/tests/catalog-profile.test.py" || fail "YouTube profile isolation checks failed"
+bash "$ROOT/tests/pip-privacy.test.sh" || fail "PiP privacy checks failed"
 
 # --- creators ---------------------------------------------------------
 

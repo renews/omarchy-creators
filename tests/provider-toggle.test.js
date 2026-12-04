@@ -6,7 +6,7 @@ const source = name => readFileSync(new URL("../" + name, import.meta.url), "utf
 const service = source("Service.qml");
 const panel = source("Panel.qml");
 const Model = runInNewContext(source("CreatorsModel.js").replace(/^\.pragma library\s*$/m, "") +
-  "; ({ normalizeIds, sameArray, clampInterval, normalizePosition, normalizeSize })");
+  "; ({ normalizeIds, sameArray, clampInterval, normalizePosition, normalizeSize, catalogResult })");
 const handlers = ["configure", "refreshYoutubeCatalog", "refreshTwitchCatalog",
   "connectTwitch", "pollTwitchLogin", "disconnectTwitch"].map(name => {
   const match = service.match(new RegExp(`^  function ${name}\\([^]*?^  }`, "m"));
@@ -25,7 +25,7 @@ function fixture() {
   const stops = [];
   const c = {
     Model, Qt: { callLater() {} },
-    configured: false, youtubeEnabled: true, twitchEnabled: true,
+    cookieBrowser: "auto", configured: false, youtubeEnabled: true, twitchEnabled: true,
     youtubeChannels: [], twitchChannels: [], youtubeCatalogState: "idle",
     twitchCatalogState: "idle", twitchAuthState: "idle", twitchDisconnected: false,
     get twitchDisconnecting() { return this.twitchAuthState === "disconnecting" },
@@ -53,8 +53,8 @@ function fixture() {
   runInNewContext(handlers, c);
   return {
     c, launches, stops,
-    configure(youtubeEnabled, twitchEnabled) {
-      c.settings = { youtubeEnabled, twitchEnabled, twitchClientId: "fake-public-id" };
+    configure(youtubeEnabled, twitchEnabled, cookieBrowser = "auto") {
+      c.settings = { youtubeEnabled, twitchEnabled, cookieBrowser, twitchClientId: "fake-public-id" };
       c.configureService();
     },
     open() { runInNewContext(open, c) },
@@ -150,3 +150,29 @@ disconnect.c.refreshTwitchCatalog();
 assert.equal(disconnect.launches.length, settled, "no follow read until a fresh explicit sign-in");
 disconnect.c.connectTwitch();
 assert.deepEqual(disconnect.launches.slice(settled), [["twitchLoginProcess", "login"]]);
+
+const youtube = service.split("id: youtubeCatalogProcess")[1].split("id: twitchCatalogProcess")[0];
+const youtubeExit = youtube.match(/onExited: (function[^]*?^    })/m)[1];
+const youtubeRunning = youtube.match(/onRunningChanged: ({[^]*?^    })/m)[1];
+const profiles = fixture();
+profiles.configure(true, false, "firefox:profile-a");
+profiles.open();
+profiles.c.youtubeCatalog = [{ id: "previous-preview" }];
+profiles.configure(true, false, "firefox:profile-b");
+assert.equal(profiles.c.youtubeCatalog.length, 0, "switching profiles clears the displayed list immediately");
+const finishYoutube = (state, id) => {
+  profiles.c.youtubeCatalogProcess.running = false;
+  const data = JSON.stringify({ state, channels: [{ id }] });
+  const ctx = { root: profiles.c, youtubeCatalogOut: { text: data }, Model,
+    get running() { return profiles.c.youtubeCatalogProcess.running } };
+  runInNewContext("(" + youtubeExit + ")(0, 0)", ctx);
+  runInNewContext("(() => " + youtubeRunning + ")()", ctx);
+};
+finishYoutube("ready", "old-profile-result");
+assert.equal(profiles.c.youtubeCatalog.length, 0, "a late result from the old profile is ignored");
+assert.deepEqual(profiles.launches.at(-1), ["youtubeCatalogProcess", "firefox:profile-b"]);
+finishYoutube("signed-out", "stale-account");
+assert.equal(profiles.c.youtubeCatalog.length, 0, "failed profile reads do not display cached channels");
+profiles.open();
+finishYoutube("ready", "current-profile-result");
+assert.equal(profiles.c.youtubeCatalog[0].id, "current-profile-result");

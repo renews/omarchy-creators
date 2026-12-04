@@ -68,7 +68,6 @@ AVATAR_DIR = os.path.join(CACHE_DIR, "avatars")
 TOKEN_PATH = os.path.join(STATE_DIR, "twitch-token.json")
 TWITCH_DEVICE_PATH = os.path.join(STATE_DIR, "twitch-device.json")
 TWITCH_EPOCH_PATH = os.path.join(STATE_DIR, "twitch-logout.json")
-CATALOG_TTL = 6 * 3600
 CATALOG_DEADLINE_SECONDS = 118
 
 # Nothing on the other side of a socket, a pipe or a file is trusted to stop on
@@ -475,14 +474,9 @@ def youtube_catalog(args):
     if not shutil.which("yt-dlp"):
         emit("missing-tool", "yt-dlp is not installed or not on PATH.", channels=[])
 
-    cache_path = os.path.join(CACHE_DIR, "youtube-catalog.json")
-    cached = read_json(cache_path, None)
-    if not args.refresh and cached and time.time() - cached.get("fetchedAt", 0) < CATALOG_TTL:
-        emit(channels=cached.get("channels", []), cached=True)
-
     spec, problem = resolve_browser(args.browser)
     if problem:
-        emit("signed-out", problem, channels=(cached or {}).get("channels", []))
+        emit("signed-out", problem, channels=[])
 
     command = ["yt-dlp", "--flat-playlist", "--dump-json", "--ignore-no-formats-error",
                "--no-warnings", "--cookies-from-browser", spec,
@@ -492,7 +486,7 @@ def youtube_catalog(args):
             command, args.timeout, MAX_CATALOG_BYTES)
     except subprocess.TimeoutExpired:
         emit("error", "Timed out reading subscriptions from %s." % spec,
-             channels=(cached or {}).get("channels", []))
+             channels=[])
 
     channels = []
     # A cap can land mid-line; that partial line simply fails to parse below.
@@ -523,15 +517,14 @@ def youtube_catalog(args):
         # before repeating that to the user.
         if not network_up():
             emit(OFFLINE_STATE, OFFLINE_MESSAGE,
-                 channels=(cached or {}).get("channels", []))
+                 channels=[])
         signed_out = "cookies" in detail.lower() or "sign in" in detail.lower()
         emit("signed-out" if signed_out else "error",
              "Could not read subscriptions from %s. %s" % (spec, detail),
-             channels=(cached or {}).get("channels", []))
+             channels=[])
 
     channels.sort(key=lambda item: item["name"].lower())
-    write_json(cache_path, {"fetchedAt": time.time(), "channels": channels})
-    emit(channels=channels, cached=False, browser=spec, truncated=truncated)
+    emit(channels=channels, browser=spec, truncated=truncated)
 
 
 def parse_feed(xml_bytes, channel_id):
@@ -926,7 +919,6 @@ def build_parser():
     youtube = subparsers.add_parser("youtube").add_subparsers(dest="action", required=True)
     catalog = youtube.add_parser("catalog")
     catalog.add_argument("--browser", default="auto")
-    catalog.add_argument("--refresh", action="store_true")
     catalog.set_defaults(run=youtube_catalog)
     check = youtube.add_parser("check")
     check.add_argument("--channel", action="append", default=[])

@@ -15,6 +15,7 @@
 #   creators-pip status            JSON: running, position, size
 
 set -uo pipefail
+umask 077
 
 APP_ID="omarchy-creators-pip"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/creators"
@@ -43,9 +44,9 @@ state_get() {
 }
 
 state_set() {
-  local position=$1 size=$2 url=$3
-  jq -n --arg position "$position" --arg size "$size" --arg url "$url" \
-    '{position:$position,size:$size,url:$url}' >"$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
+  local position=$1 size=$2
+  jq -n --arg position "$position" --arg size "$size" \
+    '{position:$position,size:$size}' >"$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
 # ---------------------------------------------------------------------------
@@ -172,35 +173,32 @@ cmd_open() {
   position=${position:-$(state_get position "$DEFAULT_POSITION")}
   size=${size:-$(state_get size "$DEFAULT_SIZE")}
 
-  # One PiP at a time: reuse the window by loading the new url into it.
-  local existing; existing=$(pip_address)
+  # Replace the old window without passing stream URLs through mpv IPC.
+  local existing deadline
+  existing=$(pip_address)
   if [[ -n $existing ]]; then
-    if have socat && [[ -S /tmp/omarchy-creators-pip.sock ]]; then
-      printf '{"command":["loadfile","%s","replace"]}\n' "$url" |
-        socat - /tmp/omarchy-creators-pip.sock >/dev/null 2>&1
-    else
-      dispatch "hl.dsp.window.close({ window = \"address:$existing\" })"
-      sleep 0.4
-      existing=""
-    fi
+    dispatch "hl.dsp.window.close({ window = \"address:$existing\" })" || die "could not close the old PiP window"
+    deadline=$((SECONDS + 3))
+    while [[ -n $(pip_address) ]]; do
+      ((SECONDS < deadline)) || die "the old PiP window did not close"
+      sleep 0.1
+    done
   fi
 
-  if [[ -z $existing ]]; then
-    setsid mpv \
-      --wayland-app-id="$APP_ID" --x11-name="$APP_ID" \
-      --title="$title" --force-window=immediate --keep-open=no \
-      --input-ipc-server=/tmp/omarchy-creators-pip.sock \
-      --no-terminal --ontop --border=no --osc=yes \
-      --script-opts=ytdl_hook-ytdl_path="$(command -v yt-dlp || echo yt-dlp)" \
-      --ytdl-format="bestvideo[height<=?1080]+bestaudio/best" \
-      "$url" >/dev/null 2>&1 &
-    disown
-  fi
+  setsid mpv \
+    --wayland-app-id="$APP_ID" --x11-name="$APP_ID" \
+    --title="$title" --force-window=immediate --keep-open=no \
+    --input-ipc-server= \
+    --no-terminal --ontop --border=no --osc=yes \
+    --script-opts=ytdl_hook-ytdl_path="$(command -v yt-dlp || echo yt-dlp)" \
+    --ytdl-format="bestvideo[height<=?1080]+bestaudio/best" \
+    "$url" >/dev/null 2>&1 &
+  disown
 
   local address; address=$(wait_for_window) || die "the PiP window never appeared"
   apply_geometry "$address" "$position" "$size"
   set_pinned "$address" 1
-  state_set "$position" "$size" "$url"
+  state_set "$position" "$size"
 }
 
 cmd_position() {
@@ -209,7 +207,7 @@ cmd_position() {
   local address; address=$(pip_address) || true
   [[ -n $address ]] || die "no PiP window is open"
   apply_geometry "$address" "$position" "$(state_get size "$DEFAULT_SIZE")"
-  state_set "$position" "$(state_get size "$DEFAULT_SIZE")" "$(state_get url "")"
+  state_set "$position" "$(state_get size "$DEFAULT_SIZE")"
 }
 
 cmd_size() {
@@ -217,7 +215,7 @@ cmd_size() {
   local address; address=$(pip_address) || true
   [[ -n $address ]] || die "no PiP window is open"
   apply_geometry "$address" "$(state_get position "$DEFAULT_POSITION")" "$size"
-  state_set "$(state_get position "$DEFAULT_POSITION")" "$size" "$(state_get url "")"
+  state_set "$(state_get position "$DEFAULT_POSITION")" "$size"
 }
 
 cmd_nudge() {
@@ -243,8 +241,7 @@ cmd_status() {
   jq -n --argjson running "$([[ -n $window ]] && echo true || echo false)" \
     --arg position "$(state_get position "$DEFAULT_POSITION")" \
     --arg size "$(state_get size "$DEFAULT_SIZE")" \
-    --arg url "$(state_get url "")" \
-    '{running:$running,position:$position,size:$size,url:$url}'
+    '{running:$running,position:$position,size:$size}'
 }
 
 case "${1:-}" in
