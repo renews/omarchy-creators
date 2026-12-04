@@ -194,8 +194,8 @@ Panel {
     configureService()
     if (monitor) {
       monitor.clearUnseen()
-      if (monitor.youtubeCatalogState === "idle") monitor.refreshYoutubeCatalog(false)
-      if (monitor.twitchCatalogState === "idle") monitor.refreshTwitchCatalog()
+      if (monitor.youtubeEnabled && monitor.youtubeCatalogState === "idle") monitor.refreshYoutubeCatalog(false)
+      if (monitor.twitchEnabled && monitor.twitchCatalogState === "idle") monitor.refreshTwitchCatalog()
     }
     Qt.callLater(function () { keyCatcher.forceActiveFocus() })
   }
@@ -455,6 +455,7 @@ Panel {
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 tooltipText: "Re-read subscriptions from your browser"
+                enabled: !!root.monitor && root.monitor.youtubeEnabled
                 onClicked: if (root.monitor) root.monitor.refreshYoutubeCatalog(true)
               }
             }
@@ -548,6 +549,7 @@ Panel {
               visible: !!root.monitor && root.monitor.twitchAuthState !== "connected"
                 && (root.monitor.twitchCatalogState === "error" || root.monitor.twitchCatalogState === "offline")
               text: "Retry follows"
+              enabled: !!root.monitor && root.monitor.twitchEnabled
               bordered: true
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -605,7 +607,7 @@ Panel {
                   bordered: true
                   foreground: root.twitch
                   fontFamily: root.fontFamily
-                  enabled: !!root.monitor && root.monitor.twitchReady
+                  enabled: !!root.monitor && root.monitor.twitchEnabled && root.monitor.twitchReady
                   onClicked: if (root.monitor) root.monitor.connectTwitch()
                 }
                 Button {
@@ -668,6 +670,7 @@ Panel {
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   tooltipText: "Reload follows"
+                  enabled: !!root.monitor && root.monitor.twitchEnabled
                   onClicked: if (root.monitor) root.monitor.refreshTwitchCatalog()
                 }
 

@@ -17,7 +17,7 @@ import sys
 import time
 
 helper = SourceFileLoader("creators", sys.argv.pop(1)).load_module()
-helper.CATALOG_DEADLINE_SECONDS = 1.5
+helper.CATALOG_DEADLINE_SECONDS = float(os.environ.get("WORKER_DEADLINE", "1.5"))
 ready = Path(os.environ["CATALOG_READY"])
 helper.resolve_browser = lambda _: ("firefox:test", None)
 helper.twitch_headers = lambda _: ({}, {}, None)
@@ -69,20 +69,22 @@ else:
     for provider in ("youtube", "twitch"):
         command = ["timeout", "--kill-after=2s", "120s", sys.executable, "-c", WORKER,
                    str(ROOT / "creators"), provider, "catalog"]
-        pids = []
-        with subprocess.Popen(command, env=dict(env, SLOW_CATALOG="1"),
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as monitor:
-            try:
-                wait_for(lambda: ready.exists() and ready.stat().st_size, f"{provider}: no slow fetch")
-                pids = list(map(int, ready.read_text().split()))
-                monitor.kill()  # Quickshell kills only its immediate process on destruction.
-                monitor.wait(timeout=1)
-                wait_for(lambda: not any(map(running, pids)), f"{provider}: catalog outlived deadline")
-            finally:
-                for pid in pids:
-                    if running(pid):
-                        os.kill(pid, signal.SIGKILL)
-        ready.unlink()
+        # Quickshell kills the wrapper on removal and terminates it on toggle-off.
+        for stop, deadline in ((signal.SIGKILL, "1.5"), (signal.SIGTERM, "30")):
+            pids = []
+            with subprocess.Popen(command, env=dict(env, SLOW_CATALOG="1", WORKER_DEADLINE=deadline),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as monitor:
+                try:
+                    wait_for(lambda: ready.exists() and ready.stat().st_size, f"{provider}: no slow fetch")
+                    pids = list(map(int, ready.read_text().split()))
+                    monitor.send_signal(stop)
+                    monitor.wait(timeout=1)
+                    wait_for(lambda: not any(map(running, pids)), f"{provider}: catalog outlived deadline")
+                finally:
+                    for pid in pids:
+                        if running(pid):
+                            os.kill(pid, signal.SIGKILL)
+            ready.unlink()
 
         # The next opening can immediately fetch again and return usable JSON.
         result = subprocess.run(command, env=env, capture_output=True, check=True, timeout=3)

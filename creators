@@ -915,9 +915,14 @@ def expire_catalog(_signum, _frame):
     raise CatalogDeadline
 
 
+def cancel_catalog(_signum, _frame):
+    raise SystemExit(0)
+
+
 def main():
     args = build_parser().parse_args()
     if args.run in (youtube_catalog, twitch_catalog):
+        signal.signal(signal.SIGTERM, cancel_catalog)
         signal.signal(signal.SIGALRM, expire_catalog)
         signal.setitimer(signal.ITIMER_REAL, CATALOG_DEADLINE_SECONDS)
     try:

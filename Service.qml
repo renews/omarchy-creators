@@ -73,6 +73,8 @@ Item {
   // -------------------------------------------------------------------------
 
   function configure(next) {
+    const youtubeWasEnabled = youtubeEnabled
+    const twitchWasEnabled = twitchEnabled
     const changedSelection =
       !Model.sameArray(youtubeChannels, next.youtubeChannels) ||
       !Model.sameArray(twitchChannels, next.twitchChannels) ||
@@ -98,10 +100,21 @@ Item {
 
     const first = !configured
     configured = true
-    if (first) {
-      refreshYoutubeCatalog(false)
-      if (twitchReady) refreshTwitchCatalog()
-    }
+    // The panel loads private catalogs on demand, not while startup settings hydrate.
+    if (!youtubeEnabled) {
+      youtubeCatalogState = "idle"
+      youtubeCatalogProcess.running = false
+      youtubeProcess.running = false
+    } else if (!youtubeWasEnabled) refreshYoutubeCatalog(false)
+    if (!twitchEnabled) {
+      twitchCatalogState = "idle"
+      twitchUserCode = ""
+      if (twitchAuthState !== "connected") twitchAuthState = "idle"
+      twitchCatalogProcess.running = false
+      twitchProcess.running = false
+      twitchLoginProcess.running = false
+      twitchPollProcess.running = false
+    } else if (!twitchWasEnabled) refreshTwitchCatalog()
     if (first || changedSelection) Qt.callLater(checkNow)
   }
 
@@ -294,7 +307,7 @@ Item {
   readonly property var catalogDeadline: ["timeout", "--kill-after=2s", "120s"]
 
   function refreshYoutubeCatalog(force) {
-    if (youtubeCatalogProcess.running) return
+    if (!configured || !youtubeEnabled || youtubeCatalogProcess.running) return
     youtubeCatalogState = "loading"
     youtubeCatalogMessage = ""
     const command = catalogDeadline.concat([helperPath, "youtube", "catalog", "--browser", cookieBrowser])
@@ -304,7 +317,7 @@ Item {
   }
 
   function refreshTwitchCatalog() {
-    if (twitchCatalogProcess.running) return
+    if (!configured || !twitchEnabled || twitchCatalogProcess.running) return
     if (!twitchReady) {
       twitchCatalogState = "no-client-id"
       twitchCatalogMessage = "Add a Twitch Client ID in settings to connect your account."
@@ -317,6 +330,7 @@ Item {
   }
 
   function connectTwitch() {
+    if (!configured || !twitchEnabled || twitchLoginProcess.running || twitchAuthState === "pending") return
     if (!twitchReady) {
       twitchCatalogState = "no-client-id"
       twitchCatalogMessage = "Add a Twitch Client ID in settings first."
@@ -335,7 +349,7 @@ Item {
   }
 
   function pollTwitchLogin() {
-    if (twitchPollProcess.running) return
+    if (!twitchEnabled || twitchAuthState !== "pending" || twitchPollProcess.running) return
     twitchPollProcess.command = [helperPath, "--client-id", twitchClientId, "twitch", "login-poll"]
     twitchPollProcess.running = true
   }
@@ -366,7 +380,7 @@ Item {
   Timer {
     interval: 5000
     repeat: true
-    running: root.twitchAuthState === "pending"
+    running: root.twitchEnabled && root.twitchAuthState === "pending"
     onTriggered: root.pollTwitchLogin()
   }
 
@@ -375,6 +389,10 @@ Item {
     stdout: StdioCollector { id: youtubeOut; waitForEnd: true }
     stderr: StdioCollector { id: youtubeErr; waitForEnd: true }
     onExited: {
+      if (!root.youtubeEnabled) {
+        root.settle()
+        return
+      }
       const output = String(youtubeOut.text || "")
       if (output.trim() !== "") root.applyCheck(output, "youtube")
       else root.warnings = root.warnings.concat(["youtube: " + (String(youtubeErr.text || "no output").trim())])
@@ -387,6 +405,10 @@ Item {
     stdout: StdioCollector { id: twitchOut; waitForEnd: true }
     stderr: StdioCollector { id: twitchErr; waitForEnd: true }
     onExited: {
+      if (!root.twitchEnabled) {
+        root.settle()
+        return
+      }
       const output = String(twitchOut.text || "")
       if (output.trim() !== "") root.applyCheck(output, "twitch")
       else root.warnings = root.warnings.concat(["twitch: " + (String(twitchErr.text || "no output").trim())])
@@ -398,6 +420,11 @@ Item {
     id: youtubeCatalogProcess
     stdout: StdioCollector { id: youtubeCatalogOut; waitForEnd: true }
     onExited: function (exitCode, exitStatus) {
+      if (!root.youtubeEnabled) return
+      if (root.youtubeCatalogState === "idle") {
+        root.refreshYoutubeCatalog(false)
+        return
+      }
       const data = Model.catalogResult(youtubeCatalogOut.text, exitCode, exitStatus, "Could not read your subscriptions.")
       root.youtubeCatalogState = data.state
       root.youtubeCatalogMessage = data.message
@@ -417,6 +444,11 @@ Item {
     id: twitchCatalogProcess
     stdout: StdioCollector { id: twitchCatalogOut; waitForEnd: true }
     onExited: function (exitCode, exitStatus) {
+      if (!root.twitchEnabled) return
+      if (root.twitchCatalogState === "idle") {
+        root.refreshTwitchCatalog()
+        return
+      }
       const data = Model.catalogResult(twitchCatalogOut.text, exitCode, exitStatus, "Could not read your Twitch follows.")
       root.twitchCatalogState = data.state
       root.twitchCatalogMessage = data.message
@@ -440,6 +472,7 @@ Item {
     id: twitchLoginProcess
     stdout: StdioCollector { id: twitchLoginOut; waitForEnd: true }
     onExited: {
+      if (!root.twitchEnabled || root.twitchAuthState !== "starting") return
       try {
         const data = JSON.parse(String(twitchLoginOut.text || ""))
         if (String(data.state || "") !== "ready") {
@@ -462,6 +495,7 @@ Item {
     id: twitchPollProcess
     stdout: StdioCollector { id: twitchPollOut; waitForEnd: true }
     onExited: {
+      if (!root.twitchEnabled || root.twitchAuthState !== "pending") return
       try {
         const data = JSON.parse(String(twitchPollOut.text || ""))
         if (data.authorized === true) {
