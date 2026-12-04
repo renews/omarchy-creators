@@ -40,7 +40,8 @@ Item {
   property string twitchCatalogMessage: ""
   property string twitchAuthState: "idle"
   property bool twitchDisconnected: false
-  readonly property bool twitchDisconnecting: twitchLogoutProcess.running
+  readonly property bool twitchDisconnecting: twitchAuthState === "disconnecting"
+  readonly property bool twitchDisconnectFailed: twitchAuthState === "disconnect-error"
   property string twitchUserCode: ""
   property string twitchVerificationUri: ""
   property int unseenCount: 0
@@ -111,7 +112,7 @@ Item {
     if (!twitchEnabled) {
       twitchCatalogState = "idle"
       twitchUserCode = ""
-      if (twitchAuthState !== "connected") twitchAuthState = "idle"
+      if (twitchAuthState !== "connected" && !twitchDisconnecting && !twitchDisconnectFailed) twitchAuthState = "idle"
       twitchCatalogProcess.running = false
       twitchProcess.running = false
       twitchLoginProcess.running = false
@@ -332,7 +333,7 @@ Item {
   }
 
   function connectTwitch() {
-    if (!configured || !twitchEnabled || twitchDisconnecting || twitchLoginProcess.running
+    if (!configured || !twitchEnabled || twitchDisconnecting || twitchDisconnectFailed || twitchLoginProcess.running
       || twitchAuthState === "pending") return
     if (!twitchReady) {
       twitchCatalogState = "no-client-id"
@@ -346,9 +347,10 @@ Item {
 
   function disconnectTwitch() {
     if (twitchDisconnecting) return
+    // Pause Twitch reads even if clearing the saved authorization fails.
     twitchDisconnected = true
-    twitchAuthState = "signed-out"
-    twitchCatalogState = "signed-out"
+    twitchAuthState = "disconnecting"
+    twitchCatalogState = "idle"
     twitchCatalogMessage = ""
     twitchCatalog = []
     twitchUserCode = ""
@@ -357,7 +359,7 @@ Item {
     twitchCatalogProcess.running = false
     twitchLoginProcess.running = false
     twitchPollProcess.running = false
-    twitchLogoutProcess.command = [helperPath, "twitch", "logout"]
+    twitchLogoutProcess.command = ["timeout", "--kill-after=2s", "10s", helperPath, "twitch", "logout"]
     twitchLogoutProcess.running = true
   }
 
@@ -530,12 +532,18 @@ Item {
   Process {
     id: twitchLogoutProcess
     stdout: StdioCollector { id: twitchLogoutOut; waitForEnd: true }
-    onExited: {
-      try {
-        const data = JSON.parse(String(twitchLogoutOut.text || ""))
-        if (data.state === "ready") return
-      } catch (error) {}
-      root.twitchCatalogMessage = "Could not clear saved Twitch authorization."
+    onExited: function (exitCode, exitStatus) {
+      let disconnected = false
+      if (exitCode === 0 && exitStatus === 0) {
+        try {
+          disconnected = JSON.parse(String(twitchLogoutOut.text || "")).state === "ready"
+        } catch (error) {}
+      }
+      root.twitchAuthState = disconnected ? "signed-out" : "disconnect-error"
+      if (disconnected) root.twitchCatalogState = "signed-out"
+    }
+    onRunningChanged: {
+      if (!running && root.twitchDisconnecting) root.twitchAuthState = "disconnect-error"
     }
   }
 

@@ -13,6 +13,11 @@ const handlers = ["configure", "refreshYoutubeCatalog", "refreshTwitchCatalog",
   assert.ok(match, name);
   return match[0];
 }).join("\n");
+const logout = service.split("id: twitchLogoutProcess")[1];
+const logoutExit = logout.match(/onExited: (function[^]*?^    })/m)[1];
+const logoutRunning = logout.match(/onRunningChanged: ({[^]*?^    })/m)[1];
+const twitchPanel = panel.split("// -------------------------------------------------------------- twitch")[1];
+const twitchStatus = twitchPanel.match(/text: ({[^]*?^              })/m)[1];
 const open = panel.match(/^  onOpenedChanged: ([^]*?^  })/m)[1];
 
 function fixture() {
@@ -23,7 +28,8 @@ function fixture() {
     configured: false, youtubeEnabled: true, twitchEnabled: true,
     youtubeChannels: [], twitchChannels: [], youtubeCatalogState: "idle",
     twitchCatalogState: "idle", twitchAuthState: "idle", twitchDisconnected: false,
-    get twitchDisconnecting() { return this.twitchLogoutProcess.running },
+    get twitchDisconnecting() { return this.twitchAuthState === "disconnecting" },
+    get twitchDisconnectFailed() { return this.twitchAuthState === "disconnect-error" },
     helperPath: "/fixture/no-real-credentials", catalogDeadline: ["timeout", "120s"],
     bundledYoutubeSound: "", bundledTwitchSound: "",
     setSoundVolume() {}, soundPath(value) { return value },
@@ -98,7 +104,8 @@ disconnect.c.live = [{ id: "fixture-stream" }];
 disconnect.c.twitchCatalog = [{ id: "fixture-follow" }];
 disconnect.c.disconnectTwitch();
 assert.deepEqual(disconnect.stops, ["twitchProcess", "twitchCatalogProcess"]);
-assert.equal(disconnect.c.twitchAuthState, "signed-out");
+assert.equal(disconnect.c.twitchAuthState, "disconnecting");
+assert.equal(runInNewContext("(() => " + twitchStatus + ")()", { root: disconnect.c }), "Disconnecting Twitch…");
 assert.equal(disconnect.c.live.length, 0);
 assert.equal(disconnect.c.twitchCatalog.length, 0);
 assert.equal(disconnect.c.youtubeCatalogProcess.running, true, "YouTube stays active");
@@ -106,8 +113,40 @@ const disconnected = disconnect.launches.length;
 disconnect.c.connectTwitch();
 disconnect.c.refreshTwitchCatalog();
 assert.equal(disconnect.launches.length, disconnected, "no Twitch work starts before logout finishes");
-disconnect.c.twitchLogoutProcess.running = false;
+disconnect.c.disconnectTwitch();
+assert.equal(disconnect.launches.length, disconnected, "pending logout cannot be launched twice");
+
+function finishLogout(raw, code, status) {
+  const ctx = { root: disconnect.c, twitchLogoutOut: { text: raw }, running: false, code, status };
+  disconnect.c.twitchLogoutProcess.running = false;
+  if (raw !== null) runInNewContext("(" + logoutExit + ")(code, status)", ctx);
+  runInNewContext(logoutRunning, ctx);
+}
+
+for (const [output, code, status] of [
+  [null, 0, 0], ['{"state":"error"}', 0, 0], ['{"state":"ready"}', 124, 0], ['', 0, 1],
+]) {
+  finishLogout(output, code, status);
+  assert.equal(disconnect.c.twitchAuthState, "disconnect-error");
+  assert.match(runInNewContext("(() => " + twitchStatus + ")()", { root: disconnect.c }), /Could not clear saved/);
+  const beforeRetry = disconnect.launches.length;
+  disconnect.configure(true, false);
+  assert.equal(disconnect.c.twitchAuthState, "disconnect-error", "provider toggle cannot hide the error");
+  disconnect.configure(true, true);
+  disconnect.c.connectTwitch();
+  disconnect.c.refreshTwitchCatalog();
+  assert.equal(disconnect.launches.length, beforeRetry, "failed logout does not resume private reads or sign-in");
+  disconnect.c.disconnectTwitch();
+  assert.deepEqual(disconnect.launches.slice(beforeRetry), [["twitchLogoutProcess", "logout"]]);
+  assert.equal(disconnect.c.twitchAuthState, "disconnecting");
+}
+
+finishLogout('{"state":"ready"}', 0, 0);
+assert.equal(disconnect.c.twitchAuthState, "signed-out");
+assert.equal(disconnect.c.twitchCatalogState, "signed-out");
+assert.equal(runInNewContext("(() => " + twitchStatus + ")()", { root: disconnect.c }), "");
+const settled = disconnect.launches.length;
 disconnect.c.refreshTwitchCatalog();
-assert.equal(disconnect.launches.length, disconnected, "no follow read until a fresh explicit sign-in");
+assert.equal(disconnect.launches.length, settled, "no follow read until a fresh explicit sign-in");
 disconnect.c.connectTwitch();
-assert.deepEqual(disconnect.launches.slice(disconnected), [["twitchLoginProcess", "login"]]);
+assert.deepEqual(disconnect.launches.slice(settled), [["twitchLoginProcess", "login"]]);

@@ -534,12 +534,16 @@ Panel {
               width: parent.width
               text: {
                 if (!root.monitor) return ""
+                if (root.monitor.twitchDisconnecting) return "Disconnecting Twitch…"
+                if (root.monitor.twitchDisconnectFailed)
+                  return "Could not clear saved Twitch authorization. Try Disconnect again."
                 if (root.monitor.twitchCatalogState === "loading") return "Reading your Twitch follows…"
                 if (root.monitor.twitchCatalogState === "error" || root.monitor.twitchCatalogState === "offline")
                   return root.monitor.twitchCatalogMessage
                 return ""
               }
-              color: root.monitor && root.monitor.twitchCatalogState === "loading" ? root.dim : root.urgent
+              color: root.monitor && (root.monitor.twitchDisconnecting
+                || root.monitor.twitchCatalogState === "loading") ? root.dim : root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
@@ -556,9 +560,19 @@ Panel {
               onClicked: root.monitor.refreshTwitchCatalog()
             }
 
+            Button {
+              visible: !!root.monitor && root.monitor.twitchDisconnectFailed
+              text: "Retry disconnect"
+              bordered: true
+              foreground: root.urgent
+              fontFamily: root.fontFamily
+              onClicked: root.monitor.disconnectTwitch()
+            }
+
             // Sign-in card, shown until Twitch has actually answered with follows.
             Column {
-              visible: !root.monitor || root.monitor.twitchAuthState !== "connected"
+              visible: !root.monitor || (root.monitor.twitchAuthState !== "connected"
+                && !root.monitor.twitchDisconnecting && !root.monitor.twitchDisconnectFailed)
               width: parent.width
               spacing: Style.space(8)
 
