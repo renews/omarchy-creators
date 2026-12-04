@@ -39,6 +39,8 @@ Item {
   property string twitchCatalogState: "idle"
   property string twitchCatalogMessage: ""
   property string twitchAuthState: "idle"
+  property bool twitchDisconnected: false
+  readonly property bool twitchDisconnecting: twitchLogoutProcess.running
   property string twitchUserCode: ""
   property string twitchVerificationUri: ""
   property int unseenCount: 0
@@ -143,7 +145,7 @@ Item {
     state = "loading"
     message = "Checking for new videos and streams"
     if (youtubeEnabled && youtubeChannels.length > 0) startYoutubeCheck()
-    if (twitchEnabled && twitchChannels.length > 0 && twitchReady) startTwitchCheck()
+    if (twitchEnabled && !twitchDisconnected && twitchChannels.length > 0 && twitchReady) startTwitchCheck()
     if (!youtubeProcess.running && !twitchProcess.running) settle()
   }
 
@@ -317,7 +319,7 @@ Item {
   }
 
   function refreshTwitchCatalog() {
-    if (!configured || !twitchEnabled || twitchCatalogProcess.running) return
+    if (!configured || !twitchEnabled || twitchDisconnected || twitchCatalogProcess.running) return
     if (!twitchReady) {
       twitchCatalogState = "no-client-id"
       twitchCatalogMessage = "Add a Twitch Client ID in settings to connect your account."
@@ -330,7 +332,8 @@ Item {
   }
 
   function connectTwitch() {
-    if (!configured || !twitchEnabled || twitchLoginProcess.running || twitchAuthState === "pending") return
+    if (!configured || !twitchEnabled || twitchDisconnecting || twitchLoginProcess.running
+      || twitchAuthState === "pending") return
     if (!twitchReady) {
       twitchCatalogState = "no-client-id"
       twitchCatalogMessage = "Add a Twitch Client ID in settings first."
@@ -342,10 +345,20 @@ Item {
   }
 
   function disconnectTwitch() {
-    Quickshell.execDetached([helperPath, "twitch", "logout"])
+    if (twitchDisconnecting) return
+    twitchDisconnected = true
     twitchAuthState = "signed-out"
+    twitchCatalogState = "signed-out"
+    twitchCatalogMessage = ""
     twitchCatalog = []
     twitchUserCode = ""
+    live = []
+    twitchProcess.running = false
+    twitchCatalogProcess.running = false
+    twitchLoginProcess.running = false
+    twitchPollProcess.running = false
+    twitchLogoutProcess.command = [helperPath, "twitch", "logout"]
+    twitchLogoutProcess.running = true
   }
 
   function pollTwitchLogin() {
@@ -405,7 +418,7 @@ Item {
     stdout: StdioCollector { id: twitchOut; waitForEnd: true }
     stderr: StdioCollector { id: twitchErr; waitForEnd: true }
     onExited: {
-      if (!root.twitchEnabled) {
+      if (!root.twitchEnabled || root.twitchDisconnected) {
         root.settle()
         return
       }
@@ -444,7 +457,7 @@ Item {
     id: twitchCatalogProcess
     stdout: StdioCollector { id: twitchCatalogOut; waitForEnd: true }
     onExited: function (exitCode, exitStatus) {
-      if (!root.twitchEnabled) return
+      if (!root.twitchEnabled || root.twitchDisconnected) return
       if (root.twitchCatalogState === "idle") {
         root.refreshTwitchCatalog()
         return
@@ -499,6 +512,7 @@ Item {
       try {
         const data = JSON.parse(String(twitchPollOut.text || ""))
         if (data.authorized === true) {
+          root.twitchDisconnected = false
           root.twitchAuthState = "connected"
           root.twitchUserCode = ""
           root.refreshTwitchCatalog()
@@ -510,6 +524,18 @@ Item {
       } catch (error) {
         root.twitchAuthState = "error"
       }
+    }
+  }
+
+  Process {
+    id: twitchLogoutProcess
+    stdout: StdioCollector { id: twitchLogoutOut; waitForEnd: true }
+    onExited: {
+      try {
+        const data = JSON.parse(String(twitchLogoutOut.text || ""))
+        if (data.state === "ready") return
+      } catch (error) {}
+      root.twitchCatalogMessage = "Could not clear saved Twitch authorization."
     }
   }
 

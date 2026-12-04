@@ -190,6 +190,7 @@ Twitch token, the player's last placement); caches in
 bun tests/model.test.js      # pure logic
 bun tests/panel-settings.test.js
 bun tests/provider-toggle.test.js
+python3 tests/twitch-disconnect.test.py
 ./tests/helper.test.sh       # helper JSON contract and input refusal
 ./tests/search-field.test.sh # clipboard and keyboard checks; Qt development files required
 ```

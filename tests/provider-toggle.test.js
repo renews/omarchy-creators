@@ -8,7 +8,7 @@ const panel = source("Panel.qml");
 const Model = runInNewContext(source("CreatorsModel.js").replace(/^\.pragma library\s*$/m, "") +
   "; ({ normalizeIds, sameArray, clampInterval, normalizePosition, normalizeSize })");
 const handlers = ["configure", "refreshYoutubeCatalog", "refreshTwitchCatalog",
-  "connectTwitch", "pollTwitchLogin"].map(name => {
+  "connectTwitch", "pollTwitchLogin", "disconnectTwitch"].map(name => {
   const match = service.match(new RegExp(`^  function ${name}\\([^]*?^  }`, "m"));
   assert.ok(match, name);
   return match[0];
@@ -22,7 +22,8 @@ function fixture() {
     Model, Qt: { callLater() {} },
     configured: false, youtubeEnabled: true, twitchEnabled: true,
     youtubeChannels: [], twitchChannels: [], youtubeCatalogState: "idle",
-    twitchCatalogState: "idle", twitchAuthState: "idle",
+    twitchCatalogState: "idle", twitchAuthState: "idle", twitchDisconnected: false,
+    get twitchDisconnecting() { return this.twitchLogoutProcess.running },
     helperPath: "/fixture/no-real-credentials", catalogDeadline: ["timeout", "120s"],
     bundledYoutubeSound: "", bundledTwitchSound: "",
     setSoundVolume() {}, soundPath(value) { return value },
@@ -32,7 +33,7 @@ function fixture() {
   c.monitor = c;
   c.configureService = () => c.configure(c.settings);
   for (const name of ["youtubeCatalogProcess", "twitchCatalogProcess",
-    "youtubeProcess", "twitchProcess", "twitchLoginProcess", "twitchPollProcess"]) {
+    "youtubeProcess", "twitchProcess", "twitchLoginProcess", "twitchPollProcess", "twitchLogoutProcess"]) {
     c[name] = {
       active: false,
       get running() { return this.active },
@@ -85,3 +86,28 @@ on.configure(true, false);
 assert.deepEqual(on.launches.slice(count + 1), [["youtubeCatalogProcess", "auto"]]);
 
 console.log("provider-toggle.test.js: disabled providers do not start catalog or auth helpers");
+
+
+const disconnect = fixture();
+disconnect.configure(true, true);
+disconnect.open();
+disconnect.c.twitchProcess.command = ["check"];
+disconnect.c.twitchProcess.running = true;
+disconnect.c.twitchAuthState = "connected";
+disconnect.c.live = [{ id: "fixture-stream" }];
+disconnect.c.twitchCatalog = [{ id: "fixture-follow" }];
+disconnect.c.disconnectTwitch();
+assert.deepEqual(disconnect.stops, ["twitchProcess", "twitchCatalogProcess"]);
+assert.equal(disconnect.c.twitchAuthState, "signed-out");
+assert.equal(disconnect.c.live.length, 0);
+assert.equal(disconnect.c.twitchCatalog.length, 0);
+assert.equal(disconnect.c.youtubeCatalogProcess.running, true, "YouTube stays active");
+const disconnected = disconnect.launches.length;
+disconnect.c.connectTwitch();
+disconnect.c.refreshTwitchCatalog();
+assert.equal(disconnect.launches.length, disconnected, "no Twitch work starts before logout finishes");
+disconnect.c.twitchLogoutProcess.running = false;
+disconnect.c.refreshTwitchCatalog();
+assert.equal(disconnect.launches.length, disconnected, "no follow read until a fresh explicit sign-in");
+disconnect.c.connectTwitch();
+assert.deepEqual(disconnect.launches.slice(disconnected), [["twitchLoginProcess", "login"]]);

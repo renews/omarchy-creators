@@ -31,6 +31,7 @@ python3 "$ROOT/tests/notify.test.py" || fail "notification click checks failed"
   fail "creators state I/O safety checks failed"
 
 python3 "$ROOT/tests/catalog-deadline.test.py" || fail "catalog teardown checks failed"
+python3 "$ROOT/tests/twitch-disconnect.test.py" || fail "Twitch disconnect checks failed"
 
 # --- creators ---------------------------------------------------------
 

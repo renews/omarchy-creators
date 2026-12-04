@@ -608,6 +608,7 @@ Panel {
                   foreground: root.twitch
                   fontFamily: root.fontFamily
                   enabled: !!root.monitor && root.monitor.twitchEnabled && root.monitor.twitchReady
+                    && !root.monitor.twitchDisconnecting
                   onClicked: if (root.monitor) root.monitor.connectTwitch()
                 }
                 Button {

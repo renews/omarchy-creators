@@ -23,6 +23,7 @@ Subcommands:
 """
 import argparse
 import errno
+import fcntl
 import json
 import os
 import random
@@ -40,6 +41,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from concurrent import futures
+from contextlib import contextmanager
 
 SCHEMA_VERSION = 1
 TWITCH_SCOPES = "user:read:follows"
@@ -64,6 +66,8 @@ STATE_DIR = os.path.join(XDG_STATE, "omarchy", "creators")
 CACHE_DIR = os.path.join(XDG_CACHE, "omarchy", "creators")
 AVATAR_DIR = os.path.join(CACHE_DIR, "avatars")
 TOKEN_PATH = os.path.join(STATE_DIR, "twitch-token.json")
+TWITCH_DEVICE_PATH = os.path.join(STATE_DIR, "twitch-device.json")
+TWITCH_EPOCH_PATH = os.path.join(STATE_DIR, "twitch-logout.json")
 CATALOG_TTL = 6 * 3600
 CATALOG_DEADLINE_SECONDS = 118
 
@@ -656,46 +660,72 @@ def youtube_check(args):
 # twitch
 # --------------------------------------------------------------------------
 
+@contextmanager
+def twitch_auth_lock():
+    # Serialize state changes with logout, without holding the lock during network I/O.
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    descriptor = open_owned_directory(STATE_DIR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def twitch_epoch():
+    return read_json(TWITCH_EPOCH_PATH, None)
+
+
 def load_token():
     return read_json(TOKEN_PATH, {})
 
 
 def twitch_headers(args):
-    """Returns (headers, token_record, problem)."""
+    """Returns (headers, logout epoch, problem)."""
     if not args.client_id:
         return None, None, ("no-client-id", "Set a Twitch Client ID in the plugin settings.")
-    record = load_token()
+    with twitch_auth_lock():
+        epoch = twitch_epoch()
+        record = load_token()
     token = record.get("accessToken")
-    if not token:
+    if not token or record.get("epoch") != epoch:
         return None, None, ("signed-out", "Connect your Twitch account to load follows.")
     if record.get("expiresAt", 0) and record["expiresAt"] - time.time() < 600:
-        refreshed = refresh_token(args.client_id, record.get("refreshToken"))
+        refreshed = refresh_token(args.client_id, record, epoch)
         if refreshed:
-            record = refreshed
-            token = record["accessToken"]
+            token = refreshed["accessToken"]
+        elif twitch_epoch() != epoch:
+            return None, None, ("signed-out", "Disconnected from Twitch.")
         elif not network_up("id.twitch.tv"):
             return None, None, (OFFLINE_STATE, OFFLINE_MESSAGE)
         else:
             return None, None, ("signed-out", "Twitch session expired. Connect again.")
-    return ({"Client-Id": args.client_id, "Authorization": "Bearer " + token},
-            record, None)
+    return {"Client-Id": args.client_id, "Authorization": "Bearer " + token}, epoch, None
 
 
-def refresh_token(client_id, refresh):
+def refresh_token(client_id, previous, epoch):
+    refresh = previous.get("refreshToken")
     if not refresh:
         return None
     payload, error = fetch_json(TWITCH_TOKEN_URL, data={
         "client_id": client_id, "grant_type": "refresh_token", "refresh_token": refresh,
     }, form=True)
-    if error or not payload or "access_token" not in payload:
-        return None
-    record = {
-        "accessToken": payload["access_token"],
-        "refreshToken": payload.get("refresh_token", refresh),
-        "expiresAt": time.time() + int(payload.get("expires_in", 3600)),
-    }
-    write_json(TOKEN_PATH, record)
-    return record
+    with twitch_auth_lock():
+        if twitch_epoch() != epoch:
+            return None
+        current = load_token()
+        if current != previous:
+            return current if current.get("accessToken") else None
+        if error or not payload or "access_token" not in payload:
+            return None
+        record = {
+            "accessToken": payload["access_token"],
+            "epoch": epoch,
+            "refreshToken": payload.get("refresh_token", refresh),
+            "expiresAt": time.time() + int(payload.get("expires_in", 3600)),
+        }
+        write_json(TOKEN_PATH, record)
+        return record
 
 
 def helix(headers, path, params):
@@ -708,26 +738,32 @@ def twitch_login(args):
     to twitch.tv/activate. No redirect URI and no client secret involved."""
     if not args.client_id:
         emit("no-client-id", "Set a Twitch Client ID in the plugin settings.")
+    epoch = twitch_epoch()
     payload, error = fetch_json(TWITCH_DEVICE_URL, data={
         "client_id": args.client_id, "scopes": TWITCH_SCOPES,
     }, form=True)
     if error or not payload or "device_code" not in payload:
         emit("error", "Twitch would not start the sign-in: %s" %
              ((payload or {}).get("message") or error or "unknown"))
-    write_json(os.path.join(STATE_DIR, "twitch-device.json"), {
-        "deviceCode": payload["device_code"],
-        "interval": payload.get("interval", 5),
-        "expiresAt": time.time() + int(payload.get("expires_in", 1800)),
-    })
+    with twitch_auth_lock():
+        if twitch_epoch() != epoch:
+            emit("signed-out", "Disconnected from Twitch.")
+        write_json(TWITCH_DEVICE_PATH, {
+            "deviceCode": payload["device_code"],
+            "epoch": epoch,
+            "interval": payload.get("interval", 5),
+            "expiresAt": time.time() + int(payload.get("expires_in", 1800)),
+        })
     emit(userCode=payload.get("user_code", ""),
          verificationUri=payload.get("verification_uri") or "https://www.twitch.tv/activate",
          expiresIn=int(payload.get("expires_in", 1800)))
 
 
 def twitch_login_poll(args):
-    pending_path = os.path.join(STATE_DIR, "twitch-device.json")
-    pending = read_json(pending_path, {})
-    if not pending.get("deviceCode"):
+    with twitch_auth_lock():
+        epoch = twitch_epoch()
+        pending = read_json(TWITCH_DEVICE_PATH, {})
+    if not pending.get("deviceCode") or pending.get("epoch") != epoch:
         emit("error", "No sign-in is in progress.")
     if time.time() > pending.get("expiresAt", 0):
         emit("error", "The sign-in code expired. Start again.")
@@ -736,17 +772,18 @@ def twitch_login_poll(args):
         "client_id": args.client_id, "device_code": pending["deviceCode"],
         "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "scopes": TWITCH_SCOPES,
     }, form=True)
-    if payload and "access_token" in payload:
-        write_json(TOKEN_PATH, {
-            "accessToken": payload["access_token"],
-            "refreshToken": payload.get("refresh_token", ""),
-            "expiresAt": time.time() + int(payload.get("expires_in", 3600)),
-        })
-        try:
-            os.remove(pending_path)
-        except OSError:
-            pass
-        emit(authorized=True)
+    with twitch_auth_lock():
+        if twitch_epoch() != epoch or read_json(TWITCH_DEVICE_PATH, {}) != pending:
+            emit("signed-out", "Twitch sign-in was canceled.", authorized=False)
+        if payload and "access_token" in payload:
+            write_json(TOKEN_PATH, {
+                "accessToken": payload["access_token"],
+                "epoch": epoch,
+                "refreshToken": payload.get("refresh_token", ""),
+                "expiresAt": time.time() + int(payload.get("expires_in", 3600)),
+            })
+            os.remove(TWITCH_DEVICE_PATH)
+            emit(authorized=True)
     detail = (payload or {}).get("message", "") or error or ""
     if "authorization_pending" in detail or "pending" in detail.lower():
         emit(authorized=False, message="Waiting for you to approve in the browser.")
@@ -754,16 +791,18 @@ def twitch_login_poll(args):
 
 
 def twitch_logout(args):
-    for path in (TOKEN_PATH, os.path.join(STATE_DIR, "twitch-device.json")):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    with twitch_auth_lock():
+        write_json(TWITCH_EPOCH_PATH, secrets.token_hex(16))
+        for path in (TOKEN_PATH, TWITCH_DEVICE_PATH):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
     emit(message="Disconnected from Twitch.")
 
 
 def twitch_catalog(args):
-    headers, record, problem = twitch_headers(args)
+    headers, epoch, problem = twitch_headers(args)
     if problem:
         emit(problem[0], problem[1], channels=[])
 
@@ -798,8 +837,11 @@ def twitch_catalog(args):
         "followedAt": item.get("followed_at", ""),
     } for item in follows if item.get("broadcaster_login")]
     channels.sort(key=lambda item: item["name"].lower())
-    write_json(os.path.join(CACHE_DIR, "twitch-catalog.json"),
-               {"fetchedAt": time.time(), "channels": channels})
+    with twitch_auth_lock():
+        if twitch_epoch() != epoch:
+            emit("signed-out", "Disconnected from Twitch.", channels=[])
+        write_json(os.path.join(CACHE_DIR, "twitch-catalog.json"),
+                   {"fetchedAt": time.time(), "channels": channels})
     emit(channels=channels)
 
 
@@ -819,7 +861,7 @@ def twitch_check(args):
     stream that was already live when we started is baselined, not announced."""
     if not args.login:
         emit(items=[], fresh=[])
-    headers, record, problem = twitch_headers(args)
+    headers, epoch, problem = twitch_headers(args)
     if problem:
         emit(problem[0], problem[1], items=[], fresh=[])
 
@@ -863,8 +905,11 @@ def twitch_check(args):
         item["avatar"] = cache_avatar("tw-" + item["login"], item.get("thumbnail"))
 
     live.sort(key=lambda item: item.get("viewers", 0), reverse=True)
-    if args.commit:
-        save_seen("twitch", state)
+    with twitch_auth_lock():
+        if twitch_epoch() != epoch:
+            emit("signed-out", "Disconnected from Twitch.", items=[], fresh=[])
+        if args.commit:
+            save_seen("twitch", state)
     emit(items=live, fresh=fresh, warnings=warnings)
 
 

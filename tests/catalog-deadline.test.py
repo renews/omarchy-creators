@@ -20,7 +20,7 @@ helper = SourceFileLoader("creators", sys.argv.pop(1)).load_module()
 helper.CATALOG_DEADLINE_SECONDS = float(os.environ.get("WORKER_DEADLINE", "1.5"))
 ready = Path(os.environ["CATALOG_READY"])
 helper.resolve_browser = lambda _: ("firefox:test", None)
-helper.twitch_headers = lambda _: ({}, {}, None)
+helper.twitch_headers = lambda _: ({}, helper.twitch_epoch(), None)
 
 def helix(*args):
     if os.environ.get("SLOW_CATALOG"):
